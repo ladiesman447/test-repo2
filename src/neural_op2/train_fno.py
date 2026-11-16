@@ -103,5 +103,6 @@ def get_args():
 
 
 if __name__ == "__main__":
-    model = FNO(n_modes=(12, 12), in_channels=3, out_channels=1, hidden_channels=32, n_layers=4)
-    print(model)
+    args = get_args()
+    #model = FNO(n_modes=(12, 12), in_channels=3, out_channels=1, hidden_channels=32, n_layers=4)
+    train(args)
