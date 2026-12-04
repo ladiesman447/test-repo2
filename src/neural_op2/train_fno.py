@@ -1,4 +1,7 @@
 from neuralop.models import FNO
+from neuralop.training import Trainer
+from neuralop.losses.data_losses import LpLoss
+
 from utils_.utils import PoissonDataset, relative_l2_error
 from torch.utils.data import DataLoader
 import torch
@@ -6,6 +9,13 @@ import time
 import json
 from pathlib import Path
 import argparse
+
+"""
+Phase 3: training loop for the FNO model.
+
+Usage:
+    py -m src.neural_op2.train_fno --epochs 100 --batch_size 32
+"""
 
 def train(args):
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -38,6 +48,39 @@ def train(args):
     ckpt_dir = Path(args.ckpt_dir)
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
+    trainer = Trainer(
+        model=model,
+        n_epochs=args.epochs,
+        device=device,
+        wandb_log=False,
+        log_output=False,
+    )
+    
+    f1,_ = next(iter(train_loader))
+    l2_loss = LpLoss(d=2, p=2, reduction="mean")#*f1.shape[0] ?
+    eval_losses = {"l2": l2_loss}
+    
+    t0 = time.time()
+
+    trainer.train(
+        train_loader=train_loader,
+        test_loaders={"val": val_loader},
+        optimizer=optimizer,
+        scheduler=scheduler,
+        training_loss=l2_loss,
+        eval_losses=eval_losses,
+        regularizer=None,
+        save_best="train_loader_l2",
+        save_dir=ckpt_dir,
+    )
+
+    trainer.evaluate(
+        loss_dict=eval_losses,
+        data_loader=val_loader,
+    )
+
+    epoch_time = time.time() - t0
+    
     for epoch in range(1, args.epochs + 1):
         t0 = time.time()
 
@@ -51,7 +94,7 @@ def train(args):
             loss.backward()
             optimizer.step()
             train_loss += loss.item() * f.shape[0]
-        train_loss /= len(train_ds)
+        train_loss /= len(train_ds) # find a way to implement this properly or can ignore for now
 
         model.eval()
         val_loss = 0.0
@@ -60,7 +103,7 @@ def train(args):
                 f, u = f.to(device), u.to(device)
                 u_pred = model(f)
                 val_loss += relative_l2_error(u_pred, u).item() * f.shape[0]
-        val_loss /= len(val_ds)
+        val_loss /= len(val_ds) # find a way to implement this properly or can ignore for now
 
         scheduler.step()
         epoch_time = time.time() - t0

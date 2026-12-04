@@ -6,7 +6,10 @@ import time
 from neuralop.models import FNO
 from src.neural_op2.data_gathering import solve_poisson
 from src.neural_op2.pinn import train_PINN, evaluate_pinn_on_grid
-from utils_.utils import relative_l2_error
+from helper_functions.utils import np_relative_l2_error
+import argparse
+from pathlib import Path
+import pickle
 
 DEVICE = torch.accelerator.current_accelerator().type if torch.accelerator.is_available() else "cpu"
 
@@ -24,7 +27,7 @@ def benchmark_classical_solver(F_test, U_test, grid_size):
 
         times.append(end_time)
 
-        errors.append(relative_l2_error(u_pred, u_true))
+        errors.append(np_relative_l2_error(u_pred, u_true))
 
     return np.array(errors), np.array(times)
 
@@ -41,7 +44,7 @@ def benchmark_PINN(F_test, U_test, grid_size, n_pinn, n_iters, device):
         times.append(training_time)
 
         u_pred = evaluate_pinn_on_grid(model, grid_size, device)
-        errors.append(relative_l2_error(u_pred, u_true))
+        errors.append(np_relative_l2_error(u_pred, u_true))
 
     return np.array(errors), np.array(times)
 
@@ -58,25 +61,26 @@ def benchmark_HardConstrainedPINN(F_test, U_test, grid_size, n_pinn, n_iters, de
         times.append(training_time)
 
         u_pred = evaluate_pinn_on_grid(model, grid_size, device)
-        errors.append(relative_l2_error(u_pred, u_true))
+        errors.append(np_relative_l2_error(u_pred, u_true))
 
     return np.array(errors), np.array(times)
 
 def load_fno(ckpt_path, device):
-    ckpt = torch.load(ckpt_path, map_location=device)
-    cfg = ckpt["config"]
-    model = FNO(cfg).to(device)
-    model.load_state_dict(ckpt["model_state_dict"])
+    model = FNO.from_checkpoint(save_folder = f'{ckpt_path}', save_name='best_model_state_dict').to(device)
     model.eval()
+    
+    # ckpt = torch.load(ckpt_path, map_location=device)
+    # cfg = ckpt["config"]
+    # model = FNO(cfg).to(device)
+    # model.load_state_dict(ckpt["model_state_dict"])
+    # model.eval()
     return model
 
 def benchmark_FNO(model, F_test, U_test, device):
     errors = []
     times = []
-
-
-
-    return np.array(errors), np.array(times)
+    pass
+    #return np.array(errors), np.array(times)
 
 def make_crossover_plot(fno_train_time, fno_per_sample_time, classical_time_avg,
                          pinn_time_avg, out_path, max_problems=200):
@@ -111,59 +115,63 @@ def main(args):
     results_dir = Path(args.results_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
 
-    test_data = np.load(data_dir / "test.npz")
+    test_data = np.load(data_dir / "test_data.npz")
     F_test, U_test = test_data["f"], test_data["u"]
     grid_size = F_test.shape[-1]
 
     print(f"Loaded {F_test.shape[0]} test problems at {grid_size}x{grid_size}.\n")
 
     print("Benchmarking classical FD solver...")
-    classical_times, classical_errors = benchmark_classical(F_test, U_test, grid_size)
+    classical_times, classical_errors = benchmark_classical_solver(F_test, U_test, grid_size)
     print(f"  mean time/instance: {classical_times.mean():.4e}s | mean rel-L2: {classical_errors.mean():.4e}\n")
 
     print("Loading trained FNO and benchmarking...")
-    fno_ckpt = Path(args.ckpt_dir) / "fno_best.pt"
+    fno_ckpt = Path(args.ckpt_dir) #/ "best_model_state_dict.pt"
     if not fno_ckpt.exists():
         raise FileNotFoundError(f"No checkpoint at {fno_ckpt}. Run 'python -m src.train_fno' first.")
 
     fno_train_time = 0.0
-    history_path = Path(args.ckpt_dir) / "history.json"
-    if history_path.exists():
-        with open(history_path) as fh:
-            history = json.load(fh)
-        fno_train_time = sum(history["epoch_time"])
+    metadata_path = Path(args.ckpt_dir) / "best_model_metadata.pkl"
+    print(metadata_path)
+    # Z:\Python projects\Github\neural_op2\checkpoints\best_model_metadata.pkl
+    if metadata_path.exists():
+        with open(metadata_path, "rb") as fh:
+            metadata = pickle.load(fh)
+            # fix "_pickle.UnpicklingError: persistent IDs in protocol 0 must be ASCII strings" error
+        #print(metadata)
+    #     fno_train_time = metadata.get("training_time", 0.0)
 
-    fno_model = load_fno(fno_ckpt, device)
-    fno_per_sample_time, fno_errors = benchmark_FNO(fno_model, F_test, U_test, device)
-    print(f"  training time (one-time): {fno_train_time:.1f}s")
-    print(f"  mean time/instance (inference only): {fno_per_sample_time:.4e}s | mean rel-L2: {fno_errors.mean():.4e}\n")
+    # fno_model = load_fno(fno_ckpt, device)
+    # fno_per_sample_time, fno_errors = benchmark_FNO(fno_model, F_test, U_test, device)
+    # print(f"  training time (one-time): {fno_train_time:.1f}s")
+    # print(f"  mean time/instance (inference only): {fno_per_sample_time:.4e}s | mean rel-L2: {fno_errors.mean():.4e}\n")
 
-    print(f"Benchmarking PINN baseline on {args.n_pinn} instances (this is the slow part)...")
-    pinn_times, pinn_errors = benchmark_pinn(F_test, U_test, grid_size, args.n_pinn, args.pinn_iters, device)
-    print(f"  mean time/instance: {pinn_times.mean():.4e}s | mean rel-L2: {pinn_errors.mean():.4e}\n")
+    # print(f"Benchmarking PINN baseline on {args.n_pinn} instances (this is the slow part)...")
+    # pinn_times, pinn_errors = benchmark_pinn(F_test, U_test, grid_size, args.n_pinn, args.pinn_iters, device)
+    # print(f"  mean time/instance: {pinn_times.mean():.4e}s | mean rel-L2: {pinn_errors.mean():.4e}\n")
 
-    print("=" * 60)
-    print(f"{'Method':<20}{'Mean rel-L2':<15}{'Mean time/instance':<20}")
-    print("=" * 60)
-    print(f"{'Classical FD':<20}{classical_errors.mean():<15.4e}{classical_times.mean():<20.4e}")
-    print(f"{'PINN (per-instance)':<20}{pinn_errors.mean():<15.4e}{pinn_times.mean():<20.4e}")
-    print(f"{'FNO (amortized)':<20}{fno_errors.mean():<15.4e}{fno_per_sample_time:<20.4e}")
-    print("=" * 60)
+    # print("=" * 60)
+    # print(f"{'Method':<20}{'Mean rel-L2':<15}{'Mean time/instance':<20}")
+    # print("=" * 60)
+    # print(f"{'Classical FD':<20}{classical_errors.mean():<15.4e}{classical_times.mean():<20.4e}")
+    # print(f"{'PINN (per-instance)':<20}{pinn_errors.mean():<15.4e}{pinn_times.mean():<20.4e}")
+    # print(f"{'FNO (amortized)':<20}{fno_errors.mean():<15.4e}{fno_per_sample_time:<20.4e}")
+    # print("=" * 60)
 
-    make_crossover_plot(
-        fno_train_time, fno_per_sample_time,
-        classical_times.mean(), pinn_times.mean(),
-        out_path=results_dir / "crossover_plot.png",
-        max_problems=args.max_problems,
-    )
+    # make_crossover_plot(
+    #     fno_train_time, fno_per_sample_time,
+    #     classical_times.mean(), pinn_times.mean(),
+    #     out_path=results_dir / "crossover_plot.png",
+    #     max_problems=args.max_problems,
+    # )
 
-    np.savez(
-        results_dir / "benchmark_results.npz",
-        classical_times=classical_times, classical_errors=classical_errors,
-        fno_per_sample_time=fno_per_sample_time, fno_errors=fno_errors, fno_train_time=fno_train_time,
-        pinn_times=pinn_times, pinn_errors=pinn_errors,
-    )
-    print(f"Saved raw results to {results_dir / 'benchmark_results.npz'}")
+    # np.savez(
+    #     results_dir / "benchmark_results.npz",
+    #     classical_times=classical_times, classical_errors=classical_errors,
+    #     fno_per_sample_time=fno_per_sample_time, fno_errors=fno_errors, fno_train_time=fno_train_time,
+    #     pinn_times=pinn_times, pinn_errors=pinn_errors,
+    # )
+    # print(f"Saved raw results to {results_dir / 'benchmark_results.npz'}")
 
 def get_args():
     p = argparse.ArgumentParser()
