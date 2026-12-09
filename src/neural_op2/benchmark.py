@@ -5,13 +5,13 @@ import time
 
 from neuralop.models import FNO
 from src.neural_op2.data_gathering import solve_poisson
-from src.neural_op2.pinn import train_PINN, evaluate_pinn_on_grid
-from helper_functions.utils import np_relative_l2_error
+from src.neural_op2.pinn import train_PINN, train_HardConstrainedPINN, evaluate_pinn_on_grid
+from helper_functions.utils import np_relative_l2_error, relative_l2_error
 import argparse
 from pathlib import Path
 import pickle
 
-DEVICE = torch.accelerator.current_accelerator().type if torch.accelerator.is_available() else "cpu"
+#DEVICE = torch.accelerator.current_accelerator().type if torch.accelerator.is_available() else "cpu"
 
 def benchmark_classical_solver(F_test, U_test, grid_size):
     errors = []
@@ -66,9 +66,9 @@ def benchmark_HardConstrainedPINN(F_test, U_test, grid_size, n_pinn, n_iters, de
     return np.array(errors), np.array(times)
 
 def load_fno(ckpt_path, device):
-    model = FNO.from_checkpoint(save_folder = f'{ckpt_path}', save_name='best_model_state_dict').to(device)
+    model = FNO.from_checkpoint(save_folder = f'{ckpt_path}', save_name='best_model', map_location=device)#.to(device)
     model.eval()
-    
+    # appears to work c:
     # ckpt = torch.load(ckpt_path, map_location=device)
     # cfg = ckpt["config"]
     # model = FNO(cfg).to(device)
@@ -79,8 +79,22 @@ def load_fno(ckpt_path, device):
 def benchmark_FNO(model, F_test, U_test, device):
     errors = []
     times = []
-    pass
-    #return np.array(errors), np.array(times)
+
+    f = torch.from_numpy(F_test[0]).float().to(device)
+    print(f"Input shape: {f.shape}")
+    u_true = torch.from_numpy(U_test[0]).float().to(device)
+    print(f"Ground truth shape: {u_true.shape}")
+
+
+    start_time = time.time()
+    with torch.no_grad():
+        u_pred = model(f)
+    end_time = time.time() - start_time
+
+    times.append(end_time / F_test.shape[0])  # average time per sample
+
+    errors.append(relative_l2_error(u_pred.cpu(), u_true.cpu()))
+    return np.array(errors), np.array(times)
 
 def make_crossover_plot(fno_train_time, fno_per_sample_time, classical_time_avg,
                          pinn_time_avg, out_path, max_problems=200):
@@ -110,7 +124,8 @@ def make_crossover_plot(fno_train_time, fno_per_sample_time, classical_time_avg,
 
 
 def main(args):
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+    print(f"Using device: {device}\n")
     data_dir = Path(args.data_dir)
     results_dir = Path(args.results_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
@@ -127,6 +142,7 @@ def main(args):
 
     print("Loading trained FNO and benchmarking...")
     fno_ckpt = Path(args.ckpt_dir) #/ "best_model_state_dict.pt"
+    print(fno_ckpt)
     if not fno_ckpt.exists():
         raise FileNotFoundError(f"No checkpoint at {fno_ckpt}. Run 'python -m src.train_fno' first.")
 
@@ -136,15 +152,17 @@ def main(args):
     # Z:\Python projects\Github\neural_op2\checkpoints\best_model_metadata.pkl
     if metadata_path.exists():
         with open(metadata_path, "rb") as fh:
-            metadata = pickle.load(fh)
+            #print(fh.read(5))
+            metadata = torch.load(fh, map_location=device, weights_only=False) # this works
+            #print(metadata)
             # fix "_pickle.UnpicklingError: persistent IDs in protocol 0 must be ASCII strings" error
         #print(metadata)
     #     fno_train_time = metadata.get("training_time", 0.0)
 
-    # fno_model = load_fno(fno_ckpt, device)
-    # fno_per_sample_time, fno_errors = benchmark_FNO(fno_model, F_test, U_test, device)
-    # print(f"  training time (one-time): {fno_train_time:.1f}s")
-    # print(f"  mean time/instance (inference only): {fno_per_sample_time:.4e}s | mean rel-L2: {fno_errors.mean():.4e}\n")
+    fno_model = load_fno(fno_ckpt, device)
+    fno_per_sample_time, fno_errors = benchmark_FNO(fno_model, F_test, U_test, device)
+    print(f"  training time (one-time): {fno_train_time:.1f}s")
+    print(f"  mean time/instance (inference only): {fno_per_sample_time:.4e}s | mean rel-L2: {fno_errors.mean():.4e}\n")
 
     # print(f"Benchmarking PINN baseline on {args.n_pinn} instances (this is the slow part)...")
     # pinn_times, pinn_errors = benchmark_pinn(F_test, U_test, grid_size, args.n_pinn, args.pinn_iters, device)

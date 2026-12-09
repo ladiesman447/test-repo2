@@ -117,7 +117,7 @@ def train_PINN(f_grid, n_iters=2000, n_collocation=1000, n_boundary=200, lr=1e-3
     training_time = time.time() - t0
     return model, training_time
 
-def train_hard_constrained_PINN(f_grid, n_iters=2000, n_collocation=1000, lr=1e-3, device="cpu"):
+def train_HardConstrainedPINN(f_grid, n_iters=2000, n_collocation=1000, lr=1e-3, device="cpu"):
     """
     Train a hard-constrained PINN to solve the Poisson equation with given source term f_grid.
 
